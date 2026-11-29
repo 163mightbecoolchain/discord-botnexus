@@ -24,7 +24,7 @@ from discord import AutoModRuleAction, AutoModRuleActionType as ActionType
 from discord import AutoModRuleEventType, AutoModRuleTriggerType as TriggerType, AutoModTrigger
 
 from .core import bot, intents
-from .database import get_log_ch, get_threat_config
+from .database import get_log_ch, get_threat_config, is_guild_blacklisted
 
 RULE_PREFIX = "Witness · "
 RULE_PHISHING = RULE_PREFIX + "фишинг-ссылки"
@@ -283,6 +283,8 @@ async def _automod_on_ready():
 
 @bot.listen("on_guild_join")
 async def _automod_on_guild_join(guild):
+    if await is_guild_blacklisted(guild.id):
+        return              # бот сейчас выйдет (on_guild_join) — правила не создаём
     await sync_guild(guild)
 
 

@@ -27,6 +27,7 @@ from .database import (
     get_security,
     get_xp,
     is_enabled,
+    is_guild_blacklisted,
     log_invite_use,
     log_whitelisted,
 )
@@ -80,6 +81,11 @@ async def on_ready():
     await db_init()
     print(f"🗄️  DB path: {DB_PATH}")
     print(f"🔖 Witness build: 729b8616 | make_embed={True} | i18n={True}")
+
+    # Пока бот был офлайн, его могли добавить на сервер из чёрного списка —
+    # on_guild_join тогда не приходит
+    for guild in list(bot.guilds):
+        await leave_if_blacklisted(guild)
 
     # ── Загрузка Advanced Security Module ────────────────────
     try:
@@ -1090,9 +1096,27 @@ async def on_close():
     await graceful_shutdown(bot)
 
 
+async def leave_if_blacklisted(guild) -> bool:
+    """Выходит с сервера из чёрного списка. True — вышли (или пытались)."""
+    try:
+        if not await is_guild_blacklisted(guild.id):
+            return False
+    except Exception as ex:
+        print(f"[BLACKLIST] check {guild.id}: {ex}")
+        return False
+    print(f"⛔ Сервер в чёрном списке, выхожу: {guild.name} ({guild.id})")
+    try:
+        await guild.leave()
+    except Exception as ex:
+        print(f"[BLACKLIST] leave {guild.id}: {ex}")
+    return True
+
+
 @bot.event
 async def on_guild_join(guild):
     """Когда бот добавляется на новый сервер"""
+    if await leave_if_blacklisted(guild):
+        return
     await refresh_invite_cache(guild)
     # Онбординг — отправляем инструкцию владельцу
     try:
