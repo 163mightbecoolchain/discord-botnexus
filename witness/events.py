@@ -27,6 +27,7 @@ from .database import (
     get_security,
     get_xp,
     is_enabled,
+    is_guild_blacklisted,
     log_invite_use,
     log_whitelisted,
 )
@@ -80,6 +81,11 @@ async def on_ready():
     await db_init()
     print(f"🗄️  DB path: {DB_PATH}")
     print(f"🔖 Witness build: 729b8616 | make_embed={True} | i18n={True}")
+
+    # Пока бот был офлайн, его могли добавить на сервер из чёрного списка —
+    # on_guild_join тогда не приходит
+    for guild in list(bot.guilds):
+        await leave_if_blacklisted(guild)
 
     # ── Загрузка Advanced Security Module ────────────────────
     try:
@@ -473,6 +479,7 @@ async def on_member_ban(guild, user):
 async def on_member_unban(guild, user):
     # Ручной разбан тоже пишем в modlog и закрываем tempban-запись,
     # иначе цикл будет пытаться разбанить уже разбаненного
+    mod_id, reason = 0, ""
     try:
         mod_id, reason = await _audit_actor(guild, discord.AuditLogAction.unban, user.id)
         if mod_id is not None:
@@ -493,7 +500,53 @@ async def on_member_unban(guild, user):
     e = build_embed(C.SUCCESS)
     e.set_author(name=t(gid4, "unbanned"))
     e.add_field(name=t(gid4, "member"), value=user.mention, inline=False)
+    await _add_actor_fields(e, guild, user.id, mod_id, reason,
+                            ("UNBAN", "AUTO_UNBAN", "UNDO"))
     await ch.send(embed=e)
+
+
+async def _add_actor_fields(e, guild, user_id: int, mod_id, reason, actions: tuple):
+    """
+    Добавляет в embed лог-канала поля «Модератор» и «Причина».
+    mod_id из журнала аудита: id модератора, 0 — неизвестно, None — действие
+    сделал сам бот (команда, сайт, авто). Тогда модератора и причину берём из
+    свежей записи modlog: её пишут сразу после действия, поэтому чуть ждём.
+    """
+    gid = guild.id
+    if mod_id is None:
+        mod_id, reason = 0, ""
+        marks = ",".join("?" * len(actions))
+        for _ in range(3):
+            await asyncio.sleep(1)
+            try:
+                async with aiosqlite.connect(DB_PATH) as db:
+                    async with db.execute(f"""
+                        SELECT mod_id, reason FROM modlog
+                        WHERE guild_id=? AND user_id=? AND action IN ({marks})
+                          AND created_at > datetime('now','-20 seconds')
+                        ORDER BY id DESC LIMIT 1
+                    """, (gid, user_id, *actions)) as c:
+                        row = await c.fetchone()
+            except Exception as ex:
+                print(f"[ACTOR_LOG] {ex}")
+                break
+            if row:
+                mod_id, reason = row[0] or 0, row[1] or ""
+                break
+        if not mod_id and bot.user:
+            mod_id = bot.user.id               # авто-действие самого бота
+    if mod_id:
+        e.add_field(name=t(gid, "moderator"), value=f"<@{mod_id}>", inline=True)
+    if reason:
+        e.add_field(name=t(gid, "reason"), value=str(reason)[:1000], inline=False)
+
+
+async def _send_with_actor(ch, e, guild, user_id, mod_id, reason, actions):
+    try:
+        await _add_actor_fields(e, guild, user_id, mod_id, reason, actions)
+        await ch.send(embed=e)
+    except Exception as ex:
+        print(f"[ACTOR_LOG] send: {ex}")
 
 async def _automod_timeout_reason(guild, target_id, window: int = 15):
     """Причина таймаута от AutoMod Discord из журнала аудита или None."""
@@ -542,6 +595,22 @@ async def on_member_update(before, after):
         # (не видно, кто замутил), в /muteboard и без DM с апелляцией.
         was_muted = bool(before.timed_out_until and before.timed_out_until >
                          datetime.datetime.now(datetime.timezone.utc))
+        # Мут сняли досрочно. Если через интерфейс Discord — в modlog записи
+        # нет (её пишут только /unmute и сайт), достаём модератора из аудита
+        unmute_mod, unmute_reason = 0, ""
+        if was_muted and after.timed_out_until is None:
+            try:
+                unmute_mod, unmute_reason = await _audit_actor(
+                    after.guild, discord.AuditLogAction.member_update, after.id)
+                if unmute_mod == 0:
+                    await asyncio.sleep(2)     # запись в аудите могла запоздать
+                    unmute_mod, unmute_reason = await _audit_actor(
+                        after.guild, discord.AuditLogAction.member_update, after.id)
+                if unmute_mod:
+                    await add_modlog(after.guild.id, after.id, unmute_mod, "UNMUTE",
+                                     unmute_reason or "Мут снят через Discord", "")
+            except Exception as ex:
+                print(f"[UNMUTE_LOG] audit: {ex}")
         ch = await sec_check(after.guild, "timeouts")
         if ch:
             gid7 = after.guild.id
@@ -550,11 +619,15 @@ async def on_member_update(before, after):
                 e.set_author(name=t(gid7, "muted"))
                 e.add_field(name=t(gid7, "member"), value=after.mention, inline=False)
                 e.add_field(name=t(gid7, "until"),  value=after.timed_out_until.strftime("%d.%m.%Y %H:%M"), inline=True)
+                await ch.send(embed=e)
             else:
                 e = build_embed(C.SUCCESS)
                 e.set_author(name=t(gid7, "unmuted"))
                 e.add_field(name=t(gid7, "member"), value=after.mention, inline=False)
-            await ch.send(embed=e)
+                # В фоне: для /unmute и сайта модератора ждём из modlog
+                asyncio.create_task(_send_with_actor(
+                    ch, e, after.guild, after.id, unmute_mod, unmute_reason,
+                    ("UNMUTE", "AUTO_UNMUTE")))
         # ── active_mutes: отслеживаем срок, чтобы уведомить об окончании ──
         try:
             if after.timed_out_until:
@@ -1090,9 +1163,27 @@ async def on_close():
     await graceful_shutdown(bot)
 
 
+async def leave_if_blacklisted(guild) -> bool:
+    """Выходит с сервера из чёрного списка. True — вышли (или пытались)."""
+    try:
+        if not await is_guild_blacklisted(guild.id):
+            return False
+    except Exception as ex:
+        print(f"[BLACKLIST] check {guild.id}: {ex}")
+        return False
+    print(f"⛔ Сервер в чёрном списке, выхожу: {guild.name} ({guild.id})")
+    try:
+        await guild.leave()
+    except Exception as ex:
+        print(f"[BLACKLIST] leave {guild.id}: {ex}")
+    return True
+
+
 @bot.event
 async def on_guild_join(guild):
     """Когда бот добавляется на новый сервер"""
+    if await leave_if_blacklisted(guild):
+        return
     await refresh_invite_cache(guild)
     # Онбординг — отправляем инструкцию владельцу
     try:

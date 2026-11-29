@@ -217,6 +217,15 @@ async def db_init():
                 last_used   TEXT DEFAULT '',
                 PRIMARY KEY (command, guild_id));
 
+            -- Чёрный список серверов: туда бота добавить нельзя, он сразу выходит
+            -- (/serverblacklist в admin.py, проверка в on_guild_join и on_ready)
+            CREATE TABLE IF NOT EXISTS guild_blacklist (
+                guild_id    INTEGER PRIMARY KEY,
+                name        TEXT DEFAULT '',
+                reason      TEXT DEFAULT '',
+                added_by    INTEGER DEFAULT 0,
+                added_at    TEXT DEFAULT '');
+
             -- Удалённые функции (Albion, напоминания, дни рождения, предложения,
             -- starboard, роли за реакции) и таблицы, в которые код никогда не писал.
             DROP TABLE IF EXISTS birthdays;
@@ -376,6 +385,42 @@ async def db_init():
                 await db.commit()
             except Exception:
                 pass
+
+
+# ── Чёрный список серверов ──────────────────────────────────
+
+async def is_guild_blacklisted(gid: int) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT 1 FROM guild_blacklist WHERE guild_id=?", (gid,)) as c:
+            return bool(await c.fetchone())
+
+
+async def add_guild_blacklist(gid: int, name: str, reason: str, added_by: int):
+    now = datetime.datetime.utcnow().isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO guild_blacklist (guild_id, name, reason, added_by, added_at)
+            VALUES (?,?,?,?,?)
+            ON CONFLICT(guild_id) DO UPDATE SET
+                name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE name END,
+                reason=excluded.reason, added_by=excluded.added_by
+        """, (gid, name or "", reason or "", added_by, now))
+        await db.commit()
+
+
+async def remove_guild_blacklist(gid: int) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("DELETE FROM guild_blacklist WHERE guild_id=?", (gid,))
+        await db.commit()
+        return cur.rowcount > 0
+
+
+async def list_guild_blacklist() -> list:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT guild_id, name, reason, added_at FROM guild_blacklist ORDER BY added_at DESC"
+        ) as c:
+            return await c.fetchall()
 
 async def set_tier(gid, tier, days=30):
     """days=0 — бессрочно (expires_at пустой)"""

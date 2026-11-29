@@ -15,6 +15,9 @@ from .config import (
     TIER_PREMIUM,
 )
 from .database import (
+    add_guild_blacklist,
+    list_guild_blacklist,
+    remove_guild_blacklist,
     get_guild_settings,
     get_security,
     save_security,
@@ -137,6 +140,85 @@ async def cmdstats(interaction: discord.Interaction):
     e.add_field(name=f"Ни разу не вызывали ({len(unused)})", value=rest or "—", inline=False)
     e.set_footer(text="Считаются успешные вызовы со дня включения счётчика")
     await interaction.followup.send(embed=e, ephemeral=True)
+
+
+# ── Чёрный список серверов (только владельцы бота) ───────────
+serverblacklist_group = app_commands.Group(
+    name="serverblacklist",
+    description="[OWNER] Серверы, куда бота добавить нельзя",
+    default_permissions=discord.Permissions(administrator=True),
+)
+
+
+def _parse_gid(raw: str):
+    raw = (raw or "").strip()
+    return int(raw) if raw.isdigit() and 15 <= len(raw) <= 21 else None
+
+
+@serverblacklist_group.command(name="add", description="[OWNER] Добавить сервер в чёрный список")
+@app_commands.describe(guild_id="ID сервера", reason="Причина (видно только вам)")
+async def serverblacklist_add(interaction: discord.Interaction, guild_id: str, reason: str = ""):
+    if interaction.user.id not in OWNER_IDS:
+        return await interaction.response.send_message("❌ Нет доступа.", ephemeral=True)
+    gid = _parse_gid(guild_id)
+    if not gid:
+        return await interaction.response.send_message("❌ Неверный ID сервера.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    guild = bot.get_guild(gid)
+    await add_guild_blacklist(gid, guild.name if guild else "", reason[:300], interaction.user.id)
+    msg = f"⛔ Сервер `{gid}`{f' (**{guild.name}**)' if guild else ''} в чёрном списке."
+    if guild:
+        if guild.id == interaction.guild_id:
+            msg += "\nЭто текущий сервер — бот выйдет после этого сообщения."
+        else:
+            try:
+                await guild.leave()
+                msg += "\nБот был на этом сервере и вышел."
+            except Exception as ex:
+                msg += f"\n⚠️ Не удалось выйти: {ex}"
+    await interaction.followup.send(msg, ephemeral=True)
+    if guild and guild.id == interaction.guild_id:
+        try:
+            await guild.leave()
+        except Exception as ex:
+            print(f"[BLACKLIST] leave {gid}: {ex}")
+
+
+@serverblacklist_group.command(name="remove", description="[OWNER] Убрать сервер из чёрного списка")
+@app_commands.describe(guild_id="ID сервера")
+async def serverblacklist_remove(interaction: discord.Interaction, guild_id: str):
+    if interaction.user.id not in OWNER_IDS:
+        return await interaction.response.send_message("❌ Нет доступа.", ephemeral=True)
+    gid = _parse_gid(guild_id)
+    if not gid:
+        return await interaction.response.send_message("❌ Неверный ID сервера.", ephemeral=True)
+    removed = await remove_guild_blacklist(gid)
+    await interaction.response.send_message(
+        f"✅ Сервер `{gid}` убран из чёрного списка — бота снова можно добавить."
+        if removed else f"Сервера `{gid}` нет в чёрном списке.", ephemeral=True)
+
+
+@serverblacklist_group.command(name="list", description="[OWNER] Показать чёрный список серверов")
+async def serverblacklist_list(interaction: discord.Interaction):
+    if interaction.user.id not in OWNER_IDS:
+        return await interaction.response.send_message("❌ Нет доступа.", ephemeral=True)
+    rows = await list_guild_blacklist()
+    e = build_embed(C.DANGER)
+    e.set_author(name=f"⛔ Чёрный список серверов ({len(rows)})")
+    lines = []
+    for gid, name, reason, added_at in rows:
+        line = f"`{gid}`" + (f" · **{name}**" if name else "") + f" · {(added_at or '')[:10]}"
+        if reason:
+            line += f"\n└ {reason[:100]}"
+        lines.append(line)
+    text = "\n".join(lines)
+    if len(text) > 4000:
+        text = text[:3990].rsplit("\n", 1)[0] + "\n…"
+    e.description = text or "Пусто"
+    await interaction.response.send_message(embed=e, ephemeral=True)
+
+
+bot.tree.add_command(serverblacklist_group)
 
 
 @bot.tree.command(name="backupnow", description="[ADMIN] Сделать резервную копию сейчас")
