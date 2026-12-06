@@ -30,12 +30,13 @@ jobs:
             | tee pyflakes.txt
           test ! -s pyflakes.txt
 
-      # Бот импортируется и регистрирует команды; токен не нужен, бот не запускается
+      # Бот импортируется и регистрирует команды; токен не нужен, бот не запускается.
+      # Порог ловит модуль, который молча не загрузился; после удаления команд (PR #43) их ~50
       - name: Import bot
         env:
           DISCORD_TOKEN: ci
         run: |
-          python -c "import main; n = len(main.bot.tree.get_commands()); print(f'{n} slash commands'); assert n >= 70, n"
+          python -c "import main; n = len(main.bot.tree.get_commands()); print(f'{n} slash commands'); assert n >= 45, n"
 
       - name: Import website
         run: python -c "import sys; sys.path.insert(0, 'website'); import app; print('website ok')"
