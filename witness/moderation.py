@@ -5,7 +5,7 @@
 import discord
 from discord import app_commands
 import aiosqlite
-import os, asyncio, random, time, json, datetime
+import os, asyncio, random, re, time, json, datetime
 from datetime import timedelta
 from .config import DB_PATH, TIER_PREMIUM
 from .database import (
@@ -714,23 +714,85 @@ MUTE_DURATIONS = {
     "27 дней": timedelta(days=27),   "28 дней": timedelta(days=28),
 }
 
+# Мут «до времени»: время по Москве (UTC+3, без перехода на летнее)
+MSK = datetime.timezone(timedelta(hours=3))
+MAX_TIMEOUT = timedelta(days=28)            # предел Discord
+_UNTIL_RE = re.compile(
+    r"^\s*(?:(\d{1,2})\.(\d{1,2})(?:\.(\d{2}|\d{4}))?\s+)?(\d{1,2})(?::(\d{2}))?\s*$")
+
+UNTIL_ERRORS = {
+    'until_format': "❌ Не понял время. Пиши по МСК: `12:00` или `07.12 12:00`.",
+    'until_past':   "❌ Это время уже прошло.",
+    'until_far':    "❌ Discord разрешает мут максимум на 28 дней.",
+    'until_both':   "❌ Укажи что-то одно: длительность или «до».",
+    'until_none':   "❌ Укажи длительность или время «до» (например `12:00`).",
+}
+
+
+def parse_until(text: str, now: datetime.datetime | None = None):
+    """«12:00», «12», «07.12 12:00», «07.12.2026 12:00» (МСК) → (момент в UTC, подпись)
+    или (None, код ошибки). Без даты — ближайшее такое время, с датой без года —
+    ближайшая такая дата."""
+    now = (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(MSK)
+    m = _UNTIL_RE.match(text or '')
+    if not m:
+        return None, 'until_format'
+    day, month, year, hh, mm = m.groups()
+    hh, mm = int(hh), int(mm or 0)
+    if hh > 23 or mm > 59:
+        return None, 'until_format'
+    try:
+        if day:
+            y = int(year) if year else now.year
+            if year and len(year) == 2:
+                y += 2000
+            at = now.replace(year=y, month=int(month), day=int(day),
+                             hour=hh, minute=mm, second=0, microsecond=0)
+            if not year and at <= now and at.replace(year=y + 1) - now <= MAX_TIMEOUT:
+                at = at.replace(year=y + 1)      # 03.01 в конце декабря
+        else:
+            at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if at <= now:
+                at += timedelta(days=1)
+    except ValueError:                       # 31.02 и т.п.
+        return None, 'until_format'
+    if at <= now:
+        return None, 'until_past'
+    if at - now > MAX_TIMEOUT:
+        return None, 'until_far'
+    label = at.strftime('%H:%M') if at.date() == now.date() else at.strftime('%d.%m %H:%M')
+    return at.astimezone(datetime.timezone.utc), f"до {label} МСК"
+
 
 @bot.tree.command(name="mute", description="Выдать таймаут участнику")
-@app_commands.describe(member="Участник", duration="Длительность", reason="Причина")
+@app_commands.describe(member="Участник", duration="Длительность",
+                       until="Или до какого времени по МСК: 12:00 или 07.12 12:00",
+                       reason="Причина")
 @app_commands.choices(duration=[
     app_commands.Choice(name=k, value=k) for k in MUTE_DURATIONS
 ])
 async def mute_cmd(interaction: discord.Interaction, member: discord.Member,
-                   duration: str, reason: str = "Не указана"):
+                   duration: str = None, until: str = None, reason: str = "Не указана"):
     if not interaction.user.guild_permissions.moderate_members:
         return await interaction.response.send_message("❌ Нужно Moderate Members.", ephemeral=True)
     if err := await target_error(interaction.user, member):
         return await interaction.response.send_message(TARGET_ERRORS[err], ephemeral=True)
 
-    delta = MUTE_DURATIONS.get(duration)
-    if not delta:
-        return await interaction.response.send_message(
-            "❌ Неверная длительность. Выбери из списка.", ephemeral=True)
+    if duration and until:
+        return await interaction.response.send_message(UNTIL_ERRORS['until_both'], ephemeral=True)
+    if until:
+        delta, label = parse_until(until)     # delta — момент окончания (UTC)
+        if not delta:
+            return await interaction.response.send_message(UNTIL_ERRORS[label], ephemeral=True)
+        duration = label
+    elif duration:
+        delta = MUTE_DURATIONS.get(duration)
+        if not delta:
+            return await interaction.response.send_message(
+                "❌ Неверная длительность. Выбери из списка.", ephemeral=True)
+    else:
+        return await interaction.response.send_message(UNTIL_ERRORS['until_none'], ephemeral=True)
+    dm_what = duration if until else f"на {duration}"
 
     try:
         # Анти-нюк проверка
@@ -745,7 +807,7 @@ async def mute_cmd(interaction: discord.Interaction, member: discord.Member,
                          "MUTE", reason, duration)
         # DM участнику
         try:
-            dm_reason = f"Тайм-аут на {duration}" + (f" · {reason}" if reason != "Не указана" else "")
+            dm_reason = f"Тайм-аут {dm_what}" + (f" · {reason}" if reason != "Не указана" else "")
             await send_appeal_dm(member, interaction.guild, "MUTE", dm_reason)
         except Exception:
             pass
@@ -1648,10 +1710,19 @@ async def panel_warn(guild: discord.Guild, member: discord.Member, mod_id: int, 
 
 
 async def panel_mute(guild: discord.Guild, member: discord.Member, mod_id: int,
-                     duration: str, reason: str) -> dict:
-    delta = MUTE_DURATIONS.get(duration)
-    if not delta:
-        return {'error': 'bad_duration'}
+                     duration: str, reason: str, until: str = '') -> dict:
+    now = datetime.datetime.utcnow()
+    if until:
+        end, label = parse_until(until)
+        if not end:
+            return {'error': label}
+        delta = end.replace(tzinfo=None) - now
+        duration, dm_what = label, label
+    else:
+        delta = MUTE_DURATIONS.get(duration)
+        if not delta:
+            return {'error': 'bad_duration'}
+        dm_what = f"на {duration}"
     if await antinuke_check(guild, mod_id, "mute"):
         return {'error': 'antinuke'}
     _suppress_next_timeout_dm.add((guild.id, member.id))
@@ -1661,7 +1732,6 @@ async def panel_mute(guild: discord.Guild, member: discord.Member, mod_id: int,
         _suppress_next_timeout_dm.discard((guild.id, member.id))
         return {'error': 'bot_forbidden'}
     forget_member(guild.id, member.id)
-    now = datetime.datetime.utcnow()
     until = (now + delta).isoformat()
     # Обычно запись создаёт on_member_update, но без Server Members Intent
     # события нет — пишем сами (повторная запись из события безвредна)
@@ -1676,10 +1746,10 @@ async def panel_mute(guild: discord.Guild, member: discord.Member, mod_id: int,
         await db.commit()
     await add_modlog(guild.id, member.id, mod_id, "MUTE", reason, duration)
     try:
-        await send_appeal_dm(member, guild, "MUTE", f"Тайм-аут на {duration} · {reason}")
+        await send_appeal_dm(member, guild, "MUTE", f"Тайм-аут {dm_what} · {reason}")
     except Exception:
         pass
-    return {'until': until}
+    return {'until': until, 'label': duration}
 
 
 async def close_mute_record(guild_id: int, user_id: int) -> bool:

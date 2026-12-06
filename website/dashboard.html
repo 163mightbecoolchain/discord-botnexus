@@ -4502,7 +4502,12 @@ function askAction({ title, sub = '', okText = 'Подтвердить', danger 
     ${sub ? `<div class="input-help" style="margin:-.5rem 0 1rem; font-size:.82rem;">${escapeHtml(sub)}</div>` : ''}
     ${durations ? `<div class="form-group"><label for="actDuration">Срок</label>
       <select class="select" id="actDuration">${durations.map(d =>
-        `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join('')}</select></div>` : ''}
+        `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join('')}
+        <option value="__until">До времени (МСК)…</option></select></div>
+      <div class="form-group" id="actUntilBox" hidden><label for="actUntil">До какого времени, МСК</label>
+        <input class="input" id="actUntil" maxlength="40" placeholder="12:00 или 07.12 12:00" autocomplete="off">
+        <div class="input-help">Без даты — ближайшее такое время. Максимум 28 дней. Мут снимется сам.</div>
+        <div class="input-help" id="actUntilErr" style="color:var(--danger);" hidden>Укажите время, например 12:00</div></div>` : ''}
     ${reason ? `<div class="form-group" style="margin-bottom:0;"><label for="actReason">Причина${reason === 'required' ? '' : ' (необязательно)'}</label>
       <textarea class="textarea" id="actReason" rows="2" maxlength="500" placeholder="${escapeHtml(placeholder)}"></textarea>
       <div class="input-help" id="actErr" style="color:var(--danger);" hidden>Укажите причину — её увидит участник</div></div>` : ''}
@@ -4511,16 +4516,29 @@ function askAction({ title, sub = '', okText = 'Подтвердить', danger 
       <button class="btn ${danger ? 'btn-danger' : 'btn-primary'} btn-sm" id="actOk">${escapeHtml(okText)}</button>
     </div>`;
   document.getElementById('actModal').classList.add('show');
-  if (durations) { csInit(); csSync(); }
+  if (durations) {
+    csInit(); csSync();
+    document.getElementById('actDuration').addEventListener('change', e => {
+      const on = e.target.value === '__until';
+      document.getElementById('actUntilBox').hidden = !on;
+      if (on) document.getElementById('actUntil').focus();
+    });
+  }
   return new Promise(res => {
     _actResolve = res;
     document.getElementById('actOk').onclick = () => {
+      const dur = document.getElementById('actDuration')?.value || '';
+      const until = dur === '__until' ? document.getElementById('actUntil').value.trim() : '';
+      if (dur === '__until' && !until) {
+        document.getElementById('actUntilErr').hidden = false;
+        return document.getElementById('actUntil').focus();
+      }
       const r = (document.getElementById('actReason')?.value || '').trim();
       if (reason === 'required' && !r) {
         document.getElementById('actErr').hidden = false;
         return document.getElementById('actReason').focus();
       }
-      closeAction({ reason: r, duration: document.getElementById('actDuration')?.value || '' });
+      closeAction({ reason: r, ...(until ? { until } : { duration: dur }) });
     };
     setTimeout(() => (document.getElementById('actReason') || document.getElementById('actOk')).focus(), 60);
   });
@@ -4540,6 +4558,8 @@ const ACTION_ERRORS = {
   bad_duration: 'Неверный срок', antinuke: 'Анти-нюк: слишком много мутов подряд, подождите',
   bot_forbidden: 'У бота не хватает прав — его роль ниже роли участника?',
   not_muted: 'Мута уже нет',
+  until_format: 'Не понял время. Пример: 12:00 или 07.12 12:00 (МСК)',
+  until_past: 'Это время уже прошло', until_far: 'Discord разрешает мут максимум на 28 дней',
   moderator: 'Модератора может наказать только владелец сервера или доверенная роль',
 };
 
@@ -4587,7 +4607,7 @@ async function memberAction(uid, action) {
     _popCache.delete(uid);
     showToast({
       warn:   `⚠️ Варн выдан · ${d.warns}/3${d.punishment ? ' · ' + d.punishment : ''}`,
-      mute:   `🔇 Мут на ${ans.duration}`,
+      mute:   ans.until ? `🔇 Мут ${d.label || 'до ' + ans.until}` : `🔇 Мут на ${ans.duration}`,
       unmute: '✓ Мут снят',
       unban:  '✓ Разбанен',
     }[action], 'success');

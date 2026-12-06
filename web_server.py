@@ -2681,7 +2681,8 @@ async def _guild_bans(bg) -> list:
 @require_auth
 async def api_member_action(request):
     """POST /api/guild/:id/member/:uid/action
-    {"action": "warn"|"mute"|"unmute"|"unban", "reason": "...", "duration": "2 часа"}"""
+    {"action": "warn"|"mute"|"unmute"|"unban", "reason": "...", "duration": "2 часа"}
+    Мут до времени: "until": "12:00" или "07.12 12:00" (МСК) вместо duration"""
     guild_id = int(request.match_info['guild_id'])
     uid      = int(request.match_info['uid'])
     s   = request['session']
@@ -2724,7 +2725,8 @@ async def api_member_action(request):
     if action == 'warn':
         res = await mod.panel_warn(bg, target, mod_id, reason)
     elif action == 'mute':
-        res = await mod.panel_mute(bg, target, mod_id, str(data.get('duration') or ''), reason)
+        res = await mod.panel_mute(bg, target, mod_id, str(data.get('duration') or ''), reason,
+                                   until=str(data.get('until') or '').strip()[:40])
     elif action == 'unmute':
         res = await mod.panel_unmute(bg, target, uid, mod_id, reason or 'Снят с панели')
     else:
