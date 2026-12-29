@@ -301,13 +301,13 @@ async def db_init():
                 guild_id    INTEGER NOT NULL,
                 user_id     INTEGER NOT NULL,
                 day         TEXT NOT NULL,
-                seconds     REAL DEFAULT 0,
-                skipped     REAL DEFAULT 0,   -- не засчитано: один в канале, без звука
+                seconds     REAL DEFAULT 0,   -- засчитано
+                alone       REAL DEFAULT 0,   -- из засчитанного: сидел один
+                skipped     REAL DEFAULT 0,   -- не засчитано: без звука
                 PRIMARY KEY (guild_id, user_id, day)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS voice_settings (
                 guild_id    INTEGER PRIMARY KEY,
                 enabled     INTEGER DEFAULT 1,
-                skip_alone  INTEGER DEFAULT 1,
                 skip_deaf   INTEGER DEFAULT 1,
                 skip_muted  INTEGER DEFAULT 0);
 
@@ -366,6 +366,8 @@ async def db_init():
             # Анкета при открытии тикета: вопросы сервера и ответы участника (JSON)
             "ALTER TABLE ticket_settings ADD COLUMN questions TEXT DEFAULT '[]'",
             "ALTER TABLE tickets ADD COLUMN answers TEXT DEFAULT ''",
+            # Время в голосовых: отметка, сколько из засчитанного участник сидел один
+            "ALTER TABLE voice_time ADD COLUMN alone REAL DEFAULT 0",
             "CREATE INDEX IF NOT EXISTS idx_tickets_guild   ON tickets(guild_id, status)",
             "CREATE INDEX IF NOT EXISTS idx_tickets_channel ON tickets(channel_id)",
             # Перенос старых настроек: серверы, где делали /ticket setup, остаются включёнными.
