@@ -20,6 +20,7 @@ Routes:
   GET|POST /api/guild/:id/tickets — тикеты: настройки, открытые и недавно закрытые
   POST /api/guild/:id/tickets/panel — отправить/убрать панель с кнопкой
   POST /api/guild/:id/tickets/:tid/close — закрыть тикет с сайта
+  GET|POST /api/guild/:id/voice  — время в голосовых: топ (?days=30|0), правила учёта
   GET  /api/guild/:id/channels   — Channels + roles
   GET  /api/guild/:id/modlog     — Mod log
   GET  /api/guild/:id/invites    — Invite stats + search
@@ -1688,6 +1689,51 @@ async def api_selfroles_panel_action(request):
         return _server_error(request, e)
 
 
+# ── API: время в голосовых (witness/voicestats.py) ────────────
+
+VOICE_TOP = 100          # строк в таблице на сайте
+
+
+@require_auth
+async def api_voice(request):
+    """GET /api/guild/:id/voice?days=30|0 — топ и правила; POST — изменить правила. Нужен Manage Server."""
+    bg, me, err = await _selfroles_guard(request)
+    if err:
+        return err
+    from witness import voicestats as vs
+    if request.method == 'POST':
+        try:
+            data = await request.json()
+        except Exception:
+            data = None
+        if not isinstance(data, dict):
+            return web.json_response({'error': 'bad_json'}, status=400)
+        try:
+            await vs.save_settings(bg, data)
+            return web.json_response({'ok': True, 'settings': vs.get_settings(bg.id)})
+        except Exception as e:
+            return _server_error(request, e)
+    try:
+        days = 0 if request.query.get('days') == '0' else vs.MONTH_DAYS
+        await vs.flush()
+        rows = await vs.get_totals(bg.id, days)
+        top = rows[:VOICE_TOP]
+        names = await _user_names(request.app['bot'], bg, [r[0] for r in top])
+        out = []
+        for uid, secs, skipped, max_day in top:
+            m = bg.get_member(uid)
+            out.append({'id': str(uid), 'name': names.get(uid) or f'ID {uid}',
+                        'avatar': m.display_avatar.url if m else '',
+                        'seconds': int(secs), 'skipped': int(skipped), 'max_day': int(max_day),
+                        'suspicious': max_day >= vs.SUSPICIOUS_DAY})
+        return web.json_response({
+            'days': days, 'settings': vs.get_settings(bg.id), 'since': await vs.tracked_since(bg.id),
+            'members': len(rows), 'seconds': int(sum(r[1] for r in rows)), 'skipped': int(sum(r[2] for r in rows)),
+            'suspicious': sum(r[3] >= vs.SUSPICIOUS_DAY for r in rows), 'top': out})
+    except Exception as e:
+        return _server_error(request, e)
+
+
 # ── API: тикеты (witness/tickets.py) ──────────────────────────
 
 def _tk_user(bg, uid):
@@ -2830,6 +2876,8 @@ def create_app(bot) -> web.Application:
         ('POST', '/guild/{guild_id}/tickets',               api_tickets),
         ('POST', '/guild/{guild_id}/tickets/panel',         api_tickets_panel),
         ('POST', '/guild/{guild_id}/tickets/{tid}/close',   api_ticket_close),
+        ('GET',  '/guild/{guild_id}/voice',                 api_voice),
+        ('POST', '/guild/{guild_id}/voice',                 api_voice),
         ('GET',  '/guild/{guild_id}/members/search',        api_member_search),
         ('GET',  '/guild/{guild_id}/member/{uid}',          api_member_lookup),
         ('POST', '/guild/{guild_id}/member/{uid}/action',   api_member_action),

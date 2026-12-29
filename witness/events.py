@@ -79,6 +79,7 @@ from .ai_commands import count_message_activity
 @bot.event
 async def on_ready():
     await db_init()
+    await voicestats.load_settings()
     voicestats.sync()          # кто уже сидит в голосовых
     print(f"🗄️  DB path: {DB_PATH}")
     print(f"🔖 Witness build: 729b8616 | make_embed={True} | i18n={True}")
@@ -1214,7 +1215,7 @@ async def on_guild_join(guild):
 
 @bot.event
 async def on_voice_state_update(member, before, after):
-    voicestats.on_voice(member, after)
+    voicestats.refresh(member.guild)
     ch = await sec_check(member.guild, "voice", member)
     if not ch or before.channel == after.channel: return
     if before.channel is None: desc, color = f"вошёл в **{after.channel.name}**", discord.Color.green()

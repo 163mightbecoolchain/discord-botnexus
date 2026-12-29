@@ -358,6 +358,13 @@ tr.resolved td { opacity: .55; }
 .pb-form { display: flex; gap: .5rem; flex-wrap: wrap; }
 .pb-form .input { flex: 1 1 180px; min-width: 0; }
 .search-result .av-empty { width: 30px; height: 30px; border-radius: 50%; background: var(--bg-3); flex-shrink: 0; }
+/* Голосовые */
+.vc-table tbody tr { cursor: pointer; }
+.vc-table td { vertical-align: middle; white-space: nowrap; }
+.vc-user { display: flex; align-items: center; gap: .7rem; font-weight: 600; }
+.vc-user img, .vc-user .av-empty { width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; background: var(--bg-3); }
+.vc-bar { height: 4px; min-width: 120px; margin-top: .35rem; border-radius: 2px; background: var(--bg-3); overflow: hidden; }
+.vc-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
 /* Инвайты */
 .stat-sub { font-size: .9rem; color: var(--muted); font-weight: 600; }
 .inv-legend { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
@@ -821,6 +828,9 @@ html.theme-anim *::before, html.theme-anim *::after {
       </div>
       <div class="nav-item" data-perm="manage_messages" data-page="invites" onclick="showPage('invites')">
         <span class="icon">🔗</span> Инвайты
+      </div>
+      <div class="nav-item" data-perm="manage_guild" data-page="voice" onclick="showPage('voice')">
+        <span class="icon">🎙️</span> Голосовые
       </div>
     </div>
 
@@ -1291,6 +1301,62 @@ html.theme-anim *::before, html.theme-anim *::after {
             В названии можно использовать <code>{author}</code> — ник, <code>{text}</code> — начало сообщения,
             <code>{date}</code> — дата. Пусто — <code>{author}: {text}</code>.
             Боту нужно право «Создавать публичные ветки» в канале.
+          </div>
+        </div>
+      </div>
+    </div></div>
+
+    <!-- VOICE -->
+    <div id="content-voice" class="page"><div class="page-inner">
+      <div class="page-head">
+        <div>
+          <div class="page-title">Голосовые</div>
+          <div class="page-subtitle" id="vcSince">Время участников в голосовых каналах</div>
+        </div>
+        <div class="seg" role="group" aria-label="Период" data-seg="vc-days">
+          <button type="button" data-mode="30" onclick="setVoiceDays(30)">За месяц</button>
+          <button type="button" data-mode="0" onclick="setVoiceDays(0)">За всё время</button>
+        </div>
+      </div>
+
+      <div class="stats-grid" id="vcStats"></div>
+      <div id="vcTop" style="margin-bottom:1.25rem;"></div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Правила учёта</div>
+            <div class="card-desc">Защита от накрутки. Меняются сразу, уже накопленное время не пересчитывается. Боты и AFK-канал не считаются никогда</div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="toggle-row">
+            <div class="toggle-info">
+              <div class="toggle-label">Учёт включён</div>
+              <div class="toggle-desc">Пока выключен, время не копится и команда <span class="text-mono">/voice</span> не работает</div>
+            </div>
+            <div class="toggle" id="tog-vc-enabled" onclick="saveVoiceRule(this, 'enabled')"></div>
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-info">
+              <div class="toggle-label">Не засчитывать, когда сидит один</div>
+              <div class="toggle-desc">Нужен хотя бы ещё один участник, у которого время тоже идёт. Боты и второй аккаунт без звука компанией не считаются</div>
+            </div>
+            <div class="toggle" id="tog-vc-skip_alone" onclick="saveVoiceRule(this, 'skip_alone')"></div>
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-info">
+              <div class="toggle-label">Не засчитывать без звука</div>
+              <div class="toggle-desc">Только если участник отключил звук себе сам. Если это сделал модератор — время идёт</div>
+            </div>
+            <div class="toggle" id="tog-vc-skip_deaf" onclick="saveVoiceRule(this, 'skip_deaf')"></div>
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-info">
+              <div class="toggle-label">Не засчитывать с выключенным микрофоном</div>
+              <div class="toggle-desc">Строгий режим: те, кто только слушает, время не набирают</div>
+            </div>
+            <div class="toggle" id="tog-vc-skip_muted" onclick="saveVoiceRule(this, 'skip_muted')"></div>
           </div>
         </div>
       </div>
@@ -3048,6 +3114,7 @@ async function showPage(name) {
   if (name === 'automation') await loadAutomation();
   if (name === 'roles') await loadSelfRoles();
   if (name === 'tickets') await loadTickets();
+  if (name === 'voice') await loadVoice();
   if (name === 'security') await Promise.all([loadSecurity(), loadProtection(), loadLogWhitelist(), loadPrebans()]);
   if (name === 'moderation') await loadProtection();
   if (name === 'banreq') await loadBanRequests();
@@ -5047,6 +5114,77 @@ function saveAutomation() {
 let _sr = null;
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//  ГОЛОСОВЫЕ (witness/voicestats.py, /api/guild/:id/voice)
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+let _vcDays = 30;
+let _vcReq = 0;
+
+function vcTime(sec) {
+  const m = Math.floor(sec / 60), h = Math.floor(m / 60);
+  if (!m) return sec > 0 ? '< 1 мин' : '—';
+  return [h ? h.toLocaleString('ru-RU') + ' ч' : '', m % 60 ? (m % 60) + ' мин' : ''].filter(Boolean).join(' ');
+}
+
+function setVoiceDays(days) { _vcDays = days; return loadVoice(); }
+
+async function loadVoice() {
+  if (!currentGuild) return;
+  const req = ++_vcReq;                      // быстрый клик по периодам: рисуем только последний ответ
+  document.querySelectorAll('[data-seg="vc-days"] button').forEach(b =>
+    b.setAttribute('aria-pressed', String(+b.dataset.mode === _vcDays)));
+  const box = document.getElementById('vcTop');
+  let d = null;
+  try {
+    const r = await apiFetch(`/api/guild/${currentGuild.id}/voice?days=${_vcDays}`);
+    if (r.ok) d = await r.json();
+  } catch(e) {}
+  if (req !== _vcReq) return;
+  if (!d) {
+    document.getElementById('vcStats').innerHTML = '';
+    box.innerHTML = '<div class="empty"><div class="empty-title">Не удалось загрузить</div></div>';
+    return;
+  }
+  ['enabled', 'skip_alone', 'skip_deaf', 'skip_muted'].forEach(k => setToggle('tog-vc-' + k, d.settings[k]));
+  document.getElementById('vcSince').textContent = d.since ? `Учёт ведётся с ${d.since}` : 'Время участников в голосовых каналах';
+  const stat = (label, value, cls = '') =>
+    `<div class="stat-card ${cls}"><div class="stat-label">${label}</div><div class="stat-value" style="font-size:1.5rem;">${value}</div></div>`;
+  document.getElementById('vcStats').innerHTML =
+    stat('Засчитано', vcTime(d.seconds)) + stat('Не засчитано', vcTime(d.skipped), 'info') +
+    stat('Участников', d.members) + stat('Проверить', d.suspicious, d.suspicious ? 'warning' : '');
+  if (!d.top.length) {
+    box.innerHTML = `<div class="empty"><div class="empty-icon">🎙️</div><div class="empty-title">Пока пусто</div>
+      <div class="empty-sub">Время появится, когда участники зайдут в голосовые каналы</div></div>`;
+    return;
+  }
+  const max = d.top[0].seconds || 1;
+  box.innerHTML = `<div class="table-wrap"><table class="table vc-table">
+    <thead><tr><th>#</th><th>Участник</th><th>Засчитано</th><th>Не засчитано</th><th>Максимум за день</th></tr></thead>
+    <tbody>${d.top.map((u, i) => `<tr onclick="showPage('member'); openMember('${u.id}')">
+      <td class="text-mono text-muted">${['🥇', '🥈', '🥉'][i] || i + 1}</td>
+      <td><div class="vc-user">${u.avatar ? `<img src="${escapeHtml(u.avatar)}" alt="">` : '<span class="av-empty"></span>'}
+        <span translate="no">${escapeHtml(u.name)}</span></div></td>
+      <td><div class="text-mono">${vcTime(u.seconds)}</div>
+        <div class="vc-bar"><i style="width:${(u.seconds / max * 100).toFixed(1)}%"></i></div></td>
+      <td class="text-mono text-muted">${vcTime(u.skipped)}</td>
+      <td class="text-mono">${vcTime(u.max_day)}${u.suspicious
+        ? ' <span class="status-pill pending" title="16 часов или больше за один день — похоже на накрутку">проверить</span>' : ''}</td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+
+async function saveVoiceRule(el, key) {
+  const on = !el.classList.contains('on');
+  el.classList.toggle('on', on);
+  try {
+    const r = await apiFetch(`/api/guild/${currentGuild.id}/voice`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({[key]: on})
+    });
+    if (r.ok) return showToast('✓ Сохранено', 'success');
+    showToast('Не удалось сохранить', 'error');
+  } catch(e) { showToast('Ошибка соединения', 'error'); }
+  el.classList.toggle('on', !on);
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  ТИКЕТЫ (witness/tickets.py, /api/guild/:id/tickets)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 let _tk = null;
@@ -6134,7 +6272,7 @@ const CMDK_PAGES = [
   ['automation','🤖','Автоматизация'], ['security','🛡️','Безопасность'],
   ['member','🔍','Поиск участника'], ['edits','✏️','Правки сообщений'], ['modlog','📋','Mod Log'],
   ['appeals','⚖️','Апелляции'], ['banreq','🔨','Заявки на бан'],
-  ['invites','🔗','Инвайты'],
+  ['invites','🔗','Инвайты'], ['voice','🎙️','Голосовые'],
   ['appearance','🎨','Внешний вид'],
 ];
 

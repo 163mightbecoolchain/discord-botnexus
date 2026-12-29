@@ -1,10 +1,13 @@
 """
-Время в голосовых каналах: учёт и команда /voice (топ за месяц или за всё время).
+Время в голосовых каналах: учёт, защита от накрутки и команда /voice.
 
 Кто сейчас в голосе — в памяти (_sessions). Раз в FLUSH_INTERVAL, при остановке бота
 и перед показом статистики накопленное время пишется в таблицу voice_time
-(сервер, участник, день по МСК → секунды). Не считаются боты, AFK-канал сервера и время,
-когда участник сам отключил себе звук (если звук отключил модератор — считается).
+(сервер, участник, день по МСК → засчитанные и незасчитанные секунды).
+
+Боты и AFK-канал сервера не учитываются совсем. Остальное решают правила сервера
+(страница «Голосовые» на сайте, web_server.api_voice): по умолчанию не засчитывается время,
+когда участник сидит один или сам отключил себе звук. Если звук отключил модератор — засчитывается.
 """
 
 import asyncio
@@ -16,15 +19,43 @@ import aiosqlite
 from .config import DB_PATH
 from .core import bot
 from .moderation import MSK
-from .ui import build_embed, C
+from .ui import bar, C
 
 FLUSH_INTERVAL = 120          # секунд; столько максимум потеряется, если процесс упадёт
 MONTH_DAYS = 30
 PERIODS = {MONTH_DAYS: "За месяц", 0: "За всё время"}      # дней (0 — без ограничения) → подпись
+SUSPICIOUS_DAY = 16 * 3600    # столько засчитанного за один день — повод проверить участника
 
-_sessions: dict = {}          # (gid, uid) → с какого момента время ещё не учтено
-_pending: dict = {}           # (gid, uid, день) → секунды, ещё не записанные в базу
+DEFAULTS = {"enabled": 1, "skip_alone": 1, "skip_deaf": 1, "skip_muted": 0}
+
+_settings: dict = {}          # gid → настройки (только серверы, где их меняли)
+_sessions: dict = {}          # gid → {uid: [с какого момента время не учтено, засчитывается ли]}
+_pending: dict = {}           # (gid, uid, день) → [засчитано, не засчитано], ещё не в базе
 _flush_lock = asyncio.Lock()
+
+
+# ── Настройки ─────────────────────────────────────────────────
+
+def get_settings(gid: int) -> dict:
+    return _settings.get(gid, DEFAULTS)
+
+
+async def load_settings():
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(f"SELECT guild_id, {', '.join(DEFAULTS)} FROM voice_settings") as c:
+            for gid, *vals in await c.fetchall():
+                _settings[gid] = dict(zip(DEFAULTS, vals))
+
+
+async def save_settings(guild, changes: dict):
+    cfg = {**get_settings(guild.id), **{k: int(bool(v)) for k, v in changes.items() if k in DEFAULTS}}
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(f"INSERT OR REPLACE INTO voice_settings (guild_id, {', '.join(DEFAULTS)}) VALUES (?,?,?,?,?)",
+                         (guild.id, *cfg.values()))
+        await db.commit()
+    refresh(guild)                          # время до этого момента — по старым правилам
+    _settings[guild.id] = cfg
+    refresh(guild)
 
 
 # ── Учёт ──────────────────────────────────────────────────────
@@ -33,60 +64,61 @@ def _day(ts: float) -> datetime.date:
     return datetime.datetime.fromtimestamp(ts, MSK).date()
 
 
-def _counts(guild, state) -> bool:
-    """Идёт ли время при таком голосовом состоянии."""
-    return state.channel is not None and state.channel != guild.afk_channel and not state.self_deaf
+def _in_voice(guild) -> dict:
+    """{uid: засчитывается ли время} для всех, кто сейчас в голосовых."""
+    cfg = get_settings(guild.id)
+    found = {}
+    if not cfg["enabled"]:
+        return found
+    for ch in (*guild.voice_channels, *guild.stage_channels):
+        if ch == guild.afk_channel:
+            continue
+        active = {}
+        for uid, state in ch.voice_states.items():
+            m = guild.get_member(uid)
+            if not (m and m.bot):
+                active[uid] = not (cfg["skip_deaf"] and state.self_deaf or cfg["skip_muted"] and state.self_mute)
+        # Компания — только те, у кого самого время идёт: второй аккаунт без звука не считается
+        alone = cfg["skip_alone"] and sum(active.values()) < 2
+        for uid, ok in active.items():
+            found[uid] = ok and not alone
+    return found
 
 
-def _credit(key: tuple, now: float):
+def _credit(gid: int, uid: int, now: float):
     """Переносит время сессии до now в _pending; через полночь — разбивает по дням."""
-    start = _sessions[key]
+    session = _sessions[gid][uid]
+    start, counted = session
     while start < now:
         day = _day(start)
         midnight = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time(), MSK).timestamp()
         end = min(now, midnight)
-        slot = (*key, day.isoformat())
-        _pending[slot] = _pending.get(slot, 0) + end - start
+        _pending.setdefault((gid, uid, day.isoformat()), [0, 0])[0 if counted else 1] += end - start
         start = end
-    _sessions[key] = max(now, _sessions[key])
+    session[0] = start
 
 
-def on_voice(member, after):
-    """Вызывается из events.on_voice_state_update. Переходы между каналами сессию не прерывают."""
-    if member.bot:
-        return
-    key = (member.guild.id, member.id)
-    if _counts(member.guild, after):
-        _sessions.setdefault(key, time.time())
-    elif key in _sessions:
-        _credit(key, time.time())
-        del _sessions[key]
-
-
-def _in_voice(guild) -> set:
-    found = set()
-    for ch in (*guild.voice_channels, *guild.stage_channels):
-        for uid, state in ch.voice_states.items():
-            m = guild.get_member(uid)
-            if _counts(guild, state) and not (m and m.bot):
-                found.add((guild.id, uid))
-    return found
+def refresh(guild, left_now: bool = True):
+    """Приводит сессии сервера к тому, кто и как сидит в голосовых прямо сейчас.
+    left_now=False — выход могли пропустить: когда человек вышел, неизвестно, лишнего не приписываем."""
+    now = time.time()
+    present = _in_voice(guild)
+    sessions = _sessions.setdefault(guild.id, {})
+    for uid in list(sessions):
+        if uid in present or left_now:
+            _credit(guild.id, uid, now)
+        if uid not in present:
+            del sessions[uid]
+    for uid, counted in present.items():
+        sessions.setdefault(uid, [now, counted])[1] = counted
 
 
 def sync():
-    """Сверяет сессии с тем, кто на самом деле в голосе: после запуска и переподключения
-    события входа/выхода могли не прийти."""
-    now = time.time()
-    present = set()
+    """Сверка всех серверов: после запуска и переподключения события входа/выхода могли не прийти."""
+    for gid in set(_sessions) - {g.id for g in bot.guilds}:
+        del _sessions[gid]
     for guild in bot.guilds:
-        present |= _in_voice(guild)
-    for key in list(_sessions):
-        if key in present:
-            _credit(key, now)
-        else:                       # когда вышел — неизвестно, лишнего не приписываем
-            del _sessions[key]
-    for key in present:
-        _sessions.setdefault(key, now)
+        refresh(guild, left_now=False)
 
 
 async def flush():
@@ -94,21 +126,25 @@ async def flush():
     global _pending
     async with _flush_lock:
         now = time.time()
-        for key in _sessions:
-            _credit(key, now)
+        for gid, sessions in _sessions.items():
+            for uid in sessions:
+                _credit(gid, uid, now)
         batch, _pending = _pending, {}
         if not batch:
             return
         try:
             async with aiosqlite.connect(DB_PATH) as db:
                 await db.executemany(
-                    "INSERT INTO voice_time (guild_id, user_id, day, seconds) VALUES (?,?,?,?) "
-                    "ON CONFLICT(guild_id, user_id, day) DO UPDATE SET seconds = seconds + excluded.seconds",
-                    [(*slot, secs) for slot, secs in batch.items()])
+                    "INSERT INTO voice_time (guild_id, user_id, day, seconds, skipped) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(guild_id, user_id, day) DO UPDATE SET "
+                    "seconds = seconds + excluded.seconds, skipped = skipped + excluded.skipped",
+                    [(*slot, *secs) for slot, secs in batch.items()])
                 await db.commit()
         except Exception:
             for slot, secs in batch.items():        # не потеряли — запишем в следующий раз
-                _pending[slot] = _pending.get(slot, 0) + secs
+                cur = _pending.setdefault(slot, [0, 0])
+                cur[0] += secs[0]
+                cur[1] += secs[1]
             raise
 
 
@@ -125,20 +161,22 @@ async def voice_flush_loop():
 # ── Статистика ────────────────────────────────────────────────
 
 async def get_totals(gid: int, days: int = 0) -> list:
-    """[(user_id, секунды)] по убыванию. days=0 — за всё время, иначе за последние days дней с сегодняшним."""
+    """[(user_id, засчитано, не засчитано, максимум засчитанного за один день)] по убыванию засчитанного.
+    days=0 — за всё время, иначе за последние days дней вместе с сегодняшним."""
     since = (_day(time.time()) - datetime.timedelta(days=days - 1)).isoformat() if days else ""
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
-                "SELECT user_id, SUM(seconds) AS total FROM voice_time "
-                "WHERE guild_id=? AND day>=? GROUP BY user_id ORDER BY total DESC", (gid, since)) as c:
+                "SELECT user_id, SUM(seconds) AS total, SUM(skipped) AS lost, MAX(seconds) FROM voice_time "
+                "WHERE guild_id=? AND day>=? GROUP BY user_id ORDER BY total DESC, lost DESC", (gid, since)) as c:
             return await c.fetchall()
 
 
-async def _tracked_since(gid: int) -> str:
+async def tracked_since(gid: int) -> str:
+    """Первый день учёта (ДД.ММ.ГГГГ) или пустая строка."""
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT MIN(day) FROM voice_time WHERE guild_id=?", (gid,)) as c:
             day = (await c.fetchone())[0]
-    return f"учёт с {datetime.date.fromisoformat(day):%d.%m.%Y}" if day else ""
+    return f"{datetime.date.fromisoformat(day):%d.%m.%Y}" if day else ""
 
 
 def fmt_time(seconds: float) -> str:
@@ -149,57 +187,73 @@ def fmt_time(seconds: float) -> str:
     return " ".join(p for p in (f"{h:,} ч".replace(",", " ") if h else "", f"{m} мин" if m else "") if p)
 
 
-def _place(rows: list, uid: int):
-    """(место, секунды) участника или None, если времени в голосе нет."""
-    return next(((i, secs) for i, (u, secs) in enumerate(rows, 1) if u == uid), None)
+# ── Команда /voice ────────────────────────────────────────────
 
+class VoiceTopView(discord.ui.LayoutView):
+    """Карточка с топом и выбором периода. Внизу — место того, кто вызвал команду."""
 
-async def _top_embed(guild, viewer, days: int) -> discord.Embed:
-    await flush()
-    rows = await get_totals(guild.id, days)
-    e = build_embed(C.GOLD, footer=await _tracked_since(guild.id))
-    e.set_author(name=f"🎙️ Топ по времени в голосе — {PERIODS[days].lower()}")
-    if not rows:
-        e.description = "Пока нет данных."
-        return e
-    medals = ["🥇", "🥈", "🥉"]
-    lines = []
-    for i, (uid, secs) in enumerate(rows[:10]):
-        m = guild.get_member(uid)
-        name = discord.utils.escape_markdown(m.display_name) if m else f"<@{uid}>"
-        lines.append(f"{medals[i] if i < 3 else f'{i + 1}.'} **{name}** — {fmt_time(secs)}")
-    mine = _place(rows, viewer.id)
-    if mine and mine[0] > 10:
-        lines.append(f"\n{mine[0]}. **{discord.utils.escape_markdown(viewer.display_name)}** — {fmt_time(mine[1])}")
-    e.description = "\n".join(lines)
-    return e
-
-
-class VoiceTopView(discord.ui.View):
-    """Топ с выбором периода. Внизу — место того, кто вызвал команду."""
-
-    def __init__(self, interaction: discord.Interaction, days: int = MONTH_DAYS):
+    def __init__(self, interaction: discord.Interaction):
         super().__init__(timeout=600)       # правка сообщения доступна 15 минут после последнего нажатия
         self.interaction = interaction
         self.viewer = interaction.user
-        self._fill(days)
+        self.menu = None
 
-    def _fill(self, days: int):
-        self.period.options = [discord.SelectOption(label=label, value=str(d), default=d == days)
-                               for d, label in PERIODS.items()]
+    async def fill(self, guild, days: int):
+        await flush()
+        rows = [(uid, secs) for uid, secs, *_ in await get_totals(guild.id, days) if secs > 0]
+        since = await tracked_since(guild.id)
+        text, line = discord.ui.TextDisplay, discord.ui.Separator
 
-    @discord.ui.select(placeholder="Период")
-    async def period(self, interaction: discord.Interaction, select: discord.ui.Select):
+        def name(uid):
+            m = guild.get_member(uid)
+            return discord.utils.escape_markdown(m.display_name) if m else f"<@{uid}>"
+
+        def with_picture(content, url):
+            return discord.ui.Section(content, accessory=discord.ui.Thumbnail(url)) if url else text(content)
+
+        box = discord.ui.Container(accent_colour=C.GOLD)
+        box.add_item(with_picture(
+            f"## 🎙️ Топ голосовых каналов\n{discord.utils.escape_markdown(guild.name)} · **{PERIODS[days].lower()}**",
+            guild.icon.url if guild.icon else None))
+        box.add_item(line())
+        if not rows:
+            box.add_item(text("Пока пусто. Зайдите в голосовой канал вдвоём или большей компанией — время начнёт считаться."))
+        for (uid, secs), medal in zip(rows, "🥇🥈🥉"):
+            m = guild.get_member(uid)
+            box.add_item(with_picture(f"### {medal} {name(uid)}\n**{fmt_time(secs)}**\n`{bar(secs, rows[0][1], 16)}`",
+                                      m.display_avatar.url if m else None))
+        if rows[3:]:
+            box.add_item(line())
+            box.add_item(text("\n".join(f"`{i:>2}` **{name(uid)}** · {fmt_time(secs)}"
+                                        for i, (uid, secs) in enumerate(rows[3:10], 4))))
+        place = next((i for i, (uid, _) in enumerate(rows, 1) if uid == self.viewer.id), 0)
+        if place > 10:
+            box.add_item(line())
+            box.add_item(text(f"`{place}` **{name(self.viewer.id)}** · {fmt_time(rows[place - 1][1])}"
+                              f" · до топ-10: {fmt_time(rows[9][1] - rows[place - 1][1])}"))
+        if rows:
+            box.add_item(line())
+            box.add_item(text(f"-# Всего {fmt_time(sum(s for _, s in rows))} · участников: {len(rows)}"
+                              + (f" · учёт с {since}" if since else "")))
+
+        select = discord.ui.Select(options=[discord.SelectOption(label=label, value=str(d), default=d == days)
+                                            for d, label in PERIODS.items()])
+        select.callback = self.on_select
+        self.menu = discord.ui.ActionRow(select)
+        self.clear_items()
+        self.add_item(box)
+        self.add_item(self.menu)
+
+    async def on_select(self, interaction: discord.Interaction):
         await interaction.response.defer()
         self.interaction = interaction
-        days = int(select.values[0])
-        self._fill(days)
-        await interaction.edit_original_response(embed=await _top_embed(interaction.guild, self.viewer, days),
-                                                 view=self)
+        await self.fill(interaction.guild, int(interaction.data["values"][0]))
+        await interaction.edit_original_response(view=self, allowed_mentions=discord.AllowedMentions.none())
 
     async def on_timeout(self):
+        self.remove_item(self.menu)
         try:
-            await self.interaction.edit_original_response(view=None)
+            await self.interaction.edit_original_response(view=self, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             pass                            # сообщение уже удалили
 
@@ -207,6 +261,10 @@ class VoiceTopView(discord.ui.View):
 @bot.tree.command(name="voice", description="Топ по времени в голосовых каналах: за месяц или за всё время")
 @app_commands.guild_only()
 async def voice_cmd(interaction: discord.Interaction):
+    if not get_settings(interaction.guild_id)["enabled"]:
+        return await interaction.response.send_message("🔇 Учёт времени в голосовых на этом сервере выключен.",
+                                                       ephemeral=True)
     await interaction.response.defer()
-    embed = await _top_embed(interaction.guild, interaction.user, MONTH_DAYS)
-    await interaction.followup.send(embed=embed, view=VoiceTopView(interaction))
+    view = VoiceTopView(interaction)
+    await view.fill(interaction.guild, MONTH_DAYS)
+    await interaction.followup.send(view=view, allowed_mentions=discord.AllowedMentions.none())
