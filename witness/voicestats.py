@@ -1,9 +1,10 @@
 """
-Время в голосовых каналах: учёт и команды /voice stats, /voice top.
+Время в голосовых каналах: учёт и команда /voice (топ за месяц или за всё время).
 
 Кто сейчас в голосе — в памяти (_sessions). Раз в FLUSH_INTERVAL, при остановке бота
 и перед показом статистики накопленное время пишется в таблицу voice_time
-(сервер, участник, день по МСК → секунды). Боты и AFK-канал сервера не считаются.
+(сервер, участник, день по МСК → секунды). Не считаются боты, AFK-канал сервера и время,
+когда участник сам отключил себе звук (если звук отключил модератор — считается).
 """
 
 import asyncio
@@ -19,6 +20,7 @@ from .ui import build_embed, C
 
 FLUSH_INTERVAL = 120          # секунд; столько максимум потеряется, если процесс упадёт
 MONTH_DAYS = 30
+PERIODS = {MONTH_DAYS: "За месяц", 0: "За всё время"}      # дней (0 — без ограничения) → подпись
 
 _sessions: dict = {}          # (gid, uid) → с какого момента время ещё не учтено
 _pending: dict = {}           # (gid, uid, день) → секунды, ещё не записанные в базу
@@ -31,9 +33,9 @@ def _day(ts: float) -> datetime.date:
     return datetime.datetime.fromtimestamp(ts, MSK).date()
 
 
-def _counts(guild, channel) -> bool:
-    """Считается ли время в этом канале."""
-    return channel is not None and channel != guild.afk_channel
+def _counts(guild, state) -> bool:
+    """Идёт ли время при таком голосовом состоянии."""
+    return state.channel is not None and state.channel != guild.afk_channel and not state.self_deaf
 
 
 def _credit(key: tuple, now: float):
@@ -54,7 +56,7 @@ def on_voice(member, after):
     if member.bot:
         return
     key = (member.guild.id, member.id)
-    if _counts(member.guild, after.channel):
+    if _counts(member.guild, after):
         _sessions.setdefault(key, time.time())
     elif key in _sessions:
         _credit(key, time.time())
@@ -64,11 +66,9 @@ def on_voice(member, after):
 def _in_voice(guild) -> set:
     found = set()
     for ch in (*guild.voice_channels, *guild.stage_channels):
-        if not _counts(guild, ch):
-            continue
-        for uid in ch.voice_states:
+        for uid, state in ch.voice_states.items():
             m = guild.get_member(uid)
-            if not (m and m.bot):
+            if _counts(guild, state) and not (m and m.bot):
                 found.add((guild.id, uid))
     return found
 
@@ -154,56 +154,59 @@ def _place(rows: list, uid: int):
     return next(((i, secs) for i, (u, secs) in enumerate(rows, 1) if u == uid), None)
 
 
-voice_grp = app_commands.Group(name="voice", description="Время в голосовых каналах", guild_only=True)
-
-
-@voice_grp.command(name="stats", description="Сколько времени участник провёл в голосовых каналах")
-@app_commands.describe(member="Участник (по умолчанию — ты)")
-async def voice_stats(interaction: discord.Interaction, member: discord.Member = None):
-    m = member or interaction.user
-    if m.bot:
-        return await interaction.response.send_message("❌ Время ботов не считается.", ephemeral=True)
-    await interaction.response.defer()
+async def _top_embed(guild, viewer, days: int) -> discord.Embed:
     await flush()
-    gid = interaction.guild_id
-    e = build_embed(C.PRIMARY, footer=await _tracked_since(gid), thumbnail=m.display_avatar.url)
-    e.set_author(name=f"🎙️ {m.display_name} — время в голосе")
-    for label, days in ((f"За {MONTH_DAYS} дней", MONTH_DAYS), ("За всё время", 0)):
-        rows = await get_totals(gid, days)
-        mine = _place(rows, m.id)
-        e.add_field(name=label,
-                    value=f"**{fmt_time(mine[1])}**\n{mine[0]} место из {len(rows)}" if mine else "—",
-                    inline=True)
-    await interaction.followup.send(embed=e)
-
-
-@voice_grp.command(name="top", description="Топ участников по времени в голосовых каналах")
-@app_commands.describe(period="За какой период (по умолчанию — 30 дней)")
-@app_commands.choices(period=[
-    app_commands.Choice(name=f"За {MONTH_DAYS} дней", value=MONTH_DAYS),
-    app_commands.Choice(name="За всё время", value=0),
-])
-async def voice_top(interaction: discord.Interaction, period: int = MONTH_DAYS):
-    await interaction.response.defer()
-    await flush()
-    guild = interaction.guild
-    rows = await get_totals(guild.id, period)
+    rows = await get_totals(guild.id, days)
     e = build_embed(C.GOLD, footer=await _tracked_since(guild.id))
-    e.set_author(name=f"🎙️ Топ по времени в голосе — {f'{period} дней' if period else 'всё время'}")
+    e.set_author(name=f"🎙️ Топ по времени в голосе — {PERIODS[days].lower()}")
     if not rows:
         e.description = "Пока нет данных."
-    else:
-        medals = ["🥇", "🥈", "🥉"]
-        lines = []
-        for i, (uid, secs) in enumerate(rows[:10]):
-            m = guild.get_member(uid)
-            name = discord.utils.escape_markdown(m.display_name) if m else f"<@{uid}>"
-            lines.append(f"{medals[i] if i < 3 else f'{i + 1}.'} **{name}** — {fmt_time(secs)}")
-        mine = _place(rows, interaction.user.id)
-        if mine and mine[0] > 10:
-            lines.append(f"\nТы на {mine[0]} месте — {fmt_time(mine[1])}")
-        e.description = "\n".join(lines)
-    await interaction.followup.send(embed=e)
+        return e
+    medals = ["🥇", "🥈", "🥉"]
+    lines = []
+    for i, (uid, secs) in enumerate(rows[:10]):
+        m = guild.get_member(uid)
+        name = discord.utils.escape_markdown(m.display_name) if m else f"<@{uid}>"
+        lines.append(f"{medals[i] if i < 3 else f'{i + 1}.'} **{name}** — {fmt_time(secs)}")
+    mine = _place(rows, viewer.id)
+    if mine and mine[0] > 10:
+        lines.append(f"\n{mine[0]}. **{discord.utils.escape_markdown(viewer.display_name)}** — {fmt_time(mine[1])}")
+    e.description = "\n".join(lines)
+    return e
 
 
-bot.tree.add_command(voice_grp)
+class VoiceTopView(discord.ui.View):
+    """Топ с выбором периода. Внизу — место того, кто вызвал команду."""
+
+    def __init__(self, interaction: discord.Interaction, days: int = MONTH_DAYS):
+        super().__init__(timeout=600)       # правка сообщения доступна 15 минут после последнего нажатия
+        self.interaction = interaction
+        self.viewer = interaction.user
+        self._fill(days)
+
+    def _fill(self, days: int):
+        self.period.options = [discord.SelectOption(label=label, value=str(d), default=d == days)
+                               for d, label in PERIODS.items()]
+
+    @discord.ui.select(placeholder="Период")
+    async def period(self, interaction: discord.Interaction, select: discord.ui.Select):
+        await interaction.response.defer()
+        self.interaction = interaction
+        days = int(select.values[0])
+        self._fill(days)
+        await interaction.edit_original_response(embed=await _top_embed(interaction.guild, self.viewer, days),
+                                                 view=self)
+
+    async def on_timeout(self):
+        try:
+            await self.interaction.edit_original_response(view=None)
+        except discord.HTTPException:
+            pass                            # сообщение уже удалили
+
+
+@bot.tree.command(name="voice", description="Топ по времени в голосовых каналах: за месяц или за всё время")
+@app_commands.guild_only()
+async def voice_cmd(interaction: discord.Interaction):
+    await interaction.response.defer()
+    embed = await _top_embed(interaction.guild, interaction.user, MONTH_DAYS)
+    await interaction.followup.send(embed=embed, view=VoiceTopView(interaction))

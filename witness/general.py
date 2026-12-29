@@ -87,7 +87,7 @@ def build_help_embed(page: str, guild_tier: int) -> discord.Embed:
             "fields": [
                 ("🆓 Информация", "`/ping` `/userinfo` `/serverinfo` `/subinfo`"),
                 ("🆓 XP и экономика", "`/rank` `/leaderboard` `/coins`"),
-                ("🆓 Время в голосовых", "`/voice stats` `/voice top` — за 30 дней и за всё время"),
+                ("🆓 Время в голосовых", "`/voice` — топ за месяц и за всё время"),
                 ("🆓 Утилиты", "`/poll` (с таймером)"),
                 ("🆓 Комьюнити", "`/ticket open`"),
                 ("⭐ Premium", "`/serverstats` `/giveaway`"),
