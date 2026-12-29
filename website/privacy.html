@@ -118,7 +118,7 @@ footer a:hover { color: var(--accent); }
 
 <div data-lang="ru" lang="ru">
   <h1>Политика конфиденциальности</h1>
-  <div class="updated">Последнее обновление: 22 ноября 2026</div>
+  <div class="updated">Последнее обновление: 29 декабря 2026</div>
 
   <p>
     Witness — бот для модерации Discord-серверов. Этот документ описывает, какие данные
@@ -205,6 +205,7 @@ footer a:hover { color: var(--accent); }
   <h3>Служебные данные</h3>
   <ul>
     <li>Учёт приглашений: код инвайта, кто создал, кто по нему зашёл</li>
+    <li>Время в голосовых каналах: сколько секунд за день участник провёл в голосе на этом сервере. Без названий каналов и собеседников; звук бот не слушает и не записывает</li>
     <li>Опыт и монеты: счётчики, без текста сообщений</li>
     <li>Количество сообщений по часам (для статистики сервера) — только в памяти, без привязки к участникам</li>
     <li>Токены авторизации веб-панели — в подписанной cookie у пользователя, не в базе</li>
@@ -224,6 +225,7 @@ footer a:hover { color: var(--accent); }
     <tr><td>Журнал модерации</td><td>История решений, прозрачность работы модераторов</td></tr>
     <tr><td>Апелляции</td><td>Возможность оспорить наказание</td></tr>
     <tr><td>Учёт приглашений</td><td>Источники трафика и защита от рейдов</td></tr>
+    <tr><td>Время в голосовых каналах</td><td>Статистика активности: команды /voice stats и /voice top</td></tr>
     <tr><td>Настройки сервера</td><td>Работа функций бота согласно правилам сервера</td></tr>
   </table>
 
@@ -238,6 +240,7 @@ footer a:hover { color: var(--accent); }
     <tr><td>История правок сообщений</td><td>Срок, выбранный сервером: 7–730 дней (по умолчанию 180)</td></tr>
     <tr><td>Хеши и счётчики фильтров спама (в памяти)</td><td>До 5 минут / до суток</td></tr>
     <tr><td>Закрытые тикеты</td><td>60 дней</td></tr>
+    <tr><td>Время в голосовых каналах</td><td>Бессрочно, удаляется по запросу</td></tr>
     <tr><td>Настройки сервера</td><td>Пока бот находится на сервере</td></tr>
     <tr><td>Сессия веб-панели</td><td>30 дней</td></tr>
   </table>
@@ -302,7 +305,7 @@ footer a:hover { color: var(--accent); }
 
 <div data-lang="en" lang="en">
   <h1>Privacy Policy</h1>
-  <div class="updated">Last updated: November 22, 2026</div>
+  <div class="updated">Last updated: December 29, 2026</div>
 
   <p>
     Witness is a moderation bot for Discord servers. This document explains what data
@@ -390,6 +393,7 @@ footer a:hover { color: var(--accent); }
   <ul>
     <li>Invite tracking: invite code, who created it, who joined with it</li>
     <li>Levels and coins: counters only, no message text</li>
+    <li>Voice channel time: how many seconds per day a member spent in voice on that server. No channel names or other participants; the bot does not listen to or record audio</li>
     <li>Messages per hour (for server statistics) — in memory only, not linked to members</li>
     <li>Dashboard login tokens — in a signed cookie in the user's browser, not in the database</li>
   </ul>
@@ -408,6 +412,7 @@ footer a:hover { color: var(--accent); }
     <tr><td>Moderation log</td><td>History of decisions, transparency of moderation</td></tr>
     <tr><td>Appeals</td><td>A way to dispute a punishment</td></tr>
     <tr><td>Invite tracking</td><td>Traffic sources and raid protection</td></tr>
+    <tr><td>Voice channel time</td><td>Activity statistics: the /voice stats and /voice top commands</td></tr>
     <tr><td>Server settings</td><td>Making bot features follow the server's rules</td></tr>
   </table>
 
@@ -422,6 +427,7 @@ footer a:hover { color: var(--accent); }
     <tr><td>Message edit history</td><td>The period chosen by the server: 7–730 days (180 by default)</td></tr>
     <tr><td>Spam filter hashes and counters (in memory)</td><td>Up to 5 minutes / up to a day</td></tr>
     <tr><td>Closed tickets</td><td>60 days</td></tr>
+    <tr><td>Voice channel time</td><td>Indefinitely; deleted on request</td></tr>
     <tr><td>Server settings</td><td>While the bot is on the server</td></tr>
     <tr><td>Dashboard session</td><td>30 days</td></tr>
   </table>

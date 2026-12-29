@@ -33,7 +33,7 @@ from .database import (
 )
 from .i18n import _guild_lang, t
 from .ui import build_embed, C
-from . import autothreads
+from . import autothreads, voicestats
 from .core import (
     antinuke_check,
     _audit_actor,
@@ -79,6 +79,7 @@ from .ai_commands import count_message_activity
 @bot.event
 async def on_ready():
     await db_init()
+    voicestats.sync()          # кто уже сидит в голосовых
     print(f"🗄️  DB path: {DB_PATH}")
     print(f"🔖 Witness build: 729b8616 | make_embed={True} | i18n={True}")
 
@@ -175,6 +176,7 @@ async def on_ready():
         bot.loop.create_task(log_flush_loop(bot))
         from .guard import phish_list_loop
         bot.loop.create_task(phish_list_loop())
+        bot.loop.create_task(voicestats.voice_flush_loop())
         print("✅ Фоновые задачи запущены")
 
     # ── Загружаем языки серверов из БД ───────────────────────
@@ -1212,6 +1214,7 @@ async def on_guild_join(guild):
 
 @bot.event
 async def on_voice_state_update(member, before, after):
+    voicestats.on_voice(member, after)
     ch = await sec_check(member.guild, "voice", member)
     if not ch or before.channel == after.channel: return
     if before.channel is None: desc, color = f"вошёл в **{after.channel.name}**", discord.Color.green()

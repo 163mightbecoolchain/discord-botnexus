@@ -153,6 +153,11 @@ async def memory_cleanup_loop(bot_instance):
 async def graceful_shutdown(bot_instance):
     """Сохраняет все кэши в БД перед остановкой"""
     print("⚙️ Graceful shutdown: saving caches...")
+    try:
+        from .voicestats import flush as voice_flush
+        await voice_flush()
+    except Exception as ex:
+        print(f"⚠️ Voice time save error: {ex}")
     # SQLite PRAGMA checkpoint — сбрасываем WAL на диск
     try:
         async with aiosqlite.connect(DB_PATH) as db:

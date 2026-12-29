@@ -296,6 +296,14 @@ async def db_init():
                 archive_minutes INTEGER DEFAULT 1440,
                 PRIMARY KEY (guild_id, channel_id));
 
+            -- Время в голосовых каналах по дням МСК (witness/voicestats.py)
+            CREATE TABLE IF NOT EXISTS voice_time (
+                guild_id    INTEGER NOT NULL,
+                user_id     INTEGER NOT NULL,
+                day         TEXT NOT NULL,
+                seconds     REAL DEFAULT 0,
+                PRIMARY KEY (guild_id, user_id, day)) WITHOUT ROWID;
+
             -- Лог таймаутов для лидерборда
             CREATE TABLE IF NOT EXISTS mute_log (
                 guild_id    INTEGER NOT NULL,
