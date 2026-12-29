@@ -359,12 +359,10 @@ tr.resolved td { opacity: .55; }
 .pb-form .input { flex: 1 1 180px; min-width: 0; }
 .search-result .av-empty { width: 30px; height: 30px; border-radius: 50%; background: var(--bg-3); flex-shrink: 0; }
 /* Голосовые */
-.vc-table tbody tr { cursor: pointer; }
+.vc-table tr[onclick] { cursor: pointer; }
 .vc-table td { vertical-align: middle; white-space: nowrap; }
 .vc-user { display: flex; align-items: center; gap: .7rem; font-weight: 600; }
 .vc-user img, .vc-user .av-empty { width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; background: var(--bg-3); }
-.vc-bar { height: 4px; min-width: 120px; margin-top: .35rem; border-radius: 2px; background: var(--bg-3); overflow: hidden; }
-.vc-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
 /* Инвайты */
 .stat-sub { font-size: .9rem; color: var(--muted); font-weight: 600; }
 .inv-legend { display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
@@ -829,7 +827,7 @@ html.theme-anim *::before, html.theme-anim *::after {
       <div class="nav-item" data-perm="manage_messages" data-page="invites" onclick="showPage('invites')">
         <span class="icon">🔗</span> Инвайты
       </div>
-      <div class="nav-item" data-perm="manage_guild" data-page="voice" onclick="showPage('voice')">
+      <div class="nav-item" data-perm="manage_roles" data-page="voice" onclick="showPage('voice')">
         <span class="icon">🎙️</span> Голосовые
       </div>
     </div>
@@ -1322,11 +1320,11 @@ html.theme-anim *::before, html.theme-anim *::after {
       <div class="stats-grid" id="vcStats"></div>
       <div id="vcTop" style="margin-bottom:1.25rem;"></div>
 
-      <div class="card">
+      <div class="card" data-perm="manage_guild">
         <div class="card-head">
           <div>
             <div class="card-title">Правила учёта</div>
-            <div class="card-desc">Защита от накрутки. Меняются сразу, уже накопленное время не пересчитывается. Боты и AFK-канал не считаются никогда</div>
+            <div class="card-desc">Меняются сразу, уже накопленное время не пересчитывается. Боты и AFK-канал не считаются никогда</div>
           </div>
         </div>
         <div class="card-body">
@@ -1336,13 +1334,6 @@ html.theme-anim *::before, html.theme-anim *::after {
               <div class="toggle-desc">Пока выключен, время не копится и команда <span class="text-mono">/voice</span> не работает</div>
             </div>
             <div class="toggle" id="tog-vc-enabled" onclick="saveVoiceRule(this, 'enabled')"></div>
-          </div>
-          <div class="toggle-row">
-            <div class="toggle-info">
-              <div class="toggle-label">Не засчитывать, когда сидит один</div>
-              <div class="toggle-desc">Нужен хотя бы ещё один участник, у которого время тоже идёт. Боты и второй аккаунт без звука компанией не считаются</div>
-            </div>
-            <div class="toggle" id="tog-vc-skip_alone" onclick="saveVoiceRule(this, 'skip_alone')"></div>
           </div>
           <div class="toggle-row">
             <div class="toggle-info">
@@ -3004,6 +2995,7 @@ const PERM_BITS = {
   kick_members:     1n << 1n,
   ban_members:      1n << 2n,
   manage_messages:  1n << 13n,
+  manage_roles:     1n << 28n,
   moderate_members: 1n << 40n,
 };
 
@@ -5121,8 +5113,7 @@ let _vcReq = 0;
 
 function vcTime(sec) {
   const m = Math.floor(sec / 60), h = Math.floor(m / 60);
-  if (!m) return sec > 0 ? '< 1 мин' : '—';
-  return [h ? h.toLocaleString('ru-RU') + ' ч' : '', m % 60 ? (m % 60) + ' мин' : ''].filter(Boolean).join(' ');
+  return [h ? h.toLocaleString('ru-RU') + ' ч' : '', m % 60 || !h ? (m % 60) + ' мин' : ''].filter(Boolean).join(' ');
 }
 
 function setVoiceDays(days) { _vcDays = days; return loadVoice(); }
@@ -5144,30 +5135,28 @@ async function loadVoice() {
     box.innerHTML = '<div class="empty"><div class="empty-title">Не удалось загрузить</div></div>';
     return;
   }
-  ['enabled', 'skip_alone', 'skip_deaf', 'skip_muted'].forEach(k => setToggle('tog-vc-' + k, d.settings[k]));
+  ['enabled', 'skip_deaf', 'skip_muted'].forEach(k => setToggle('tog-vc-' + k, d.settings[k]));
   document.getElementById('vcSince').textContent = d.since ? `Учёт ведётся с ${d.since}` : 'Время участников в голосовых каналах';
   const stat = (label, value, cls = '') =>
     `<div class="stat-card ${cls}"><div class="stat-label">${label}</div><div class="stat-value" style="font-size:1.5rem;">${value}</div></div>`;
   document.getElementById('vcStats').innerHTML =
-    stat('Засчитано', vcTime(d.seconds)) + stat('Не засчитано', vcTime(d.skipped), 'info') +
-    stat('Участников', d.members) + stat('Проверить', d.suspicious, d.suspicious ? 'warning' : '');
+    stat('Засчитано', vcTime(d.seconds)) + stat('Из них в одиночку', vcTime(d.alone), 'warning') +
+    stat('Не засчитано', vcTime(d.skipped), 'info') + stat('Участников', d.members);
   if (!d.top.length) {
     box.innerHTML = `<div class="empty"><div class="empty-icon">🎙️</div><div class="empty-title">Пока пусто</div>
       <div class="empty-sub">Время появится, когда участники зайдут в голосовые каналы</div></div>`;
     return;
   }
-  const max = d.top[0].seconds || 1;
+  const dossier = hasPerm('manage_messages');   // досье открыто не всем, кому видна эта страница
   box.innerHTML = `<div class="table-wrap"><table class="table vc-table">
-    <thead><tr><th>#</th><th>Участник</th><th>Засчитано</th><th>Не засчитано</th><th>Максимум за день</th></tr></thead>
-    <tbody>${d.top.map((u, i) => `<tr onclick="showPage('member'); openMember('${u.id}')">
+    <thead><tr><th>#</th><th>Участник</th><th>Засчитано</th><th>Из них в одиночку</th><th>Не засчитано</th></tr></thead>
+    <tbody>${d.top.map((u, i) => `<tr${dossier ? ` onclick="showPage('member'); openMember('${u.id}')"` : ''}>
       <td class="text-mono text-muted">${['🥇', '🥈', '🥉'][i] || i + 1}</td>
       <td><div class="vc-user">${u.avatar ? `<img src="${escapeHtml(u.avatar)}" alt="">` : '<span class="av-empty"></span>'}
         <span translate="no">${escapeHtml(u.name)}</span></div></td>
-      <td><div class="text-mono">${vcTime(u.seconds)}</div>
-        <div class="vc-bar"><i style="width:${(u.seconds / max * 100).toFixed(1)}%"></i></div></td>
+      <td class="text-mono">${vcTime(u.seconds)}</td>
+      <td class="text-mono text-muted">${vcTime(u.alone)}</td>
       <td class="text-mono text-muted">${vcTime(u.skipped)}</td>
-      <td class="text-mono">${vcTime(u.max_day)}${u.suspicious
-        ? ' <span class="status-pill pending" title="16 часов или больше за один день — похоже на накрутку">проверить</span>' : ''}</td>
     </tr>`).join('')}</tbody></table></div>`;
 }
 

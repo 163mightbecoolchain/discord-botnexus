@@ -341,8 +341,9 @@ async def api_guilds(request):
         if gid not in bot_guild_ids: continue
         # 0x8 Admin · 0x20 Manage Guild · 0x2000 Manage Messages · 0x10000000000 Moderate Members
         # 0x4 Ban Members — им нужны апелляции и заявки на бан
+        # 0x10000000 Manage Roles — им открыта страница «Голосовые»
         is_admin = bool(perms & 0x8 or perms & 0x20)
-        is_mod   = bool(perms & 0x2000 or perms & 0x10000000000 or perms & 0x4)
+        is_mod   = bool(perms & 0x2000 or perms & 0x10000000000 or perms & 0x4 or perms & 0x10000000)
         if not (is_admin or is_mod): continue
         tier = 0
         try:
@@ -1696,12 +1697,12 @@ VOICE_TOP = 100          # строк в таблице на сайте
 
 @require_auth
 async def api_voice(request):
-    """GET /api/guild/:id/voice?days=30|0 — топ и правила; POST — изменить правила. Нужен Manage Server."""
-    bg, me, err = await _selfroles_guard(request)
-    if err:
-        return err
+    """GET /api/guild/:id/voice?days=30|0 — топ и правила, нужен Manage Roles; POST — изменить правила, нужен Manage Server."""
     from witness import voicestats as vs
     if request.method == 'POST':
+        bg, me, err = await _selfroles_guard(request)
+        if err:
+            return err
         try:
             data = await request.json()
         except Exception:
@@ -1713,6 +1714,13 @@ async def api_voice(request):
             return web.json_response({'ok': True, 'settings': vs.get_settings(bg.id)})
         except Exception as e:
             return _server_error(request, e)
+    bg = request.app['bot'].get_guild(int(request.match_info['guild_id']))
+    if not bg:
+        return web.json_response({'error': 'Not found'}, status=404)
+    me = await _get_member(bg, request['session']['user_id'])
+    p = me.guild_permissions if me else None
+    if not p or not (p.manage_roles or p.manage_guild or p.administrator):
+        return web.json_response({'error': 'Forbidden'}, status=403)
     try:
         days = 0 if request.query.get('days') == '0' else vs.MONTH_DAYS
         await vs.flush()
@@ -1720,16 +1728,15 @@ async def api_voice(request):
         top = rows[:VOICE_TOP]
         names = await _user_names(request.app['bot'], bg, [r[0] for r in top])
         out = []
-        for uid, secs, skipped, max_day in top:
+        for uid, secs, alone, skipped in top:
             m = bg.get_member(uid)
             out.append({'id': str(uid), 'name': names.get(uid) or f'ID {uid}',
                         'avatar': m.display_avatar.url if m else '',
-                        'seconds': int(secs), 'skipped': int(skipped), 'max_day': int(max_day),
-                        'suspicious': max_day >= vs.SUSPICIOUS_DAY})
+                        'seconds': int(secs), 'alone': int(alone), 'skipped': int(skipped)})
         return web.json_response({
             'days': days, 'settings': vs.get_settings(bg.id), 'since': await vs.tracked_since(bg.id),
-            'members': len(rows), 'seconds': int(sum(r[1] for r in rows)), 'skipped': int(sum(r[2] for r in rows)),
-            'suspicious': sum(r[3] >= vs.SUSPICIOUS_DAY for r in rows), 'top': out})
+            'members': len(rows), 'seconds': int(sum(r[1] for r in rows)), 'alone': int(sum(r[2] for r in rows)),
+            'skipped': int(sum(r[3] for r in rows)), 'top': out})
     except Exception as e:
         return _server_error(request, e)
 
